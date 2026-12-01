@@ -1,16 +1,10 @@
 extends Control
-## A d6 (or the demonic die) drawn procedurally, with roll / punch / lock animations.
+## A d6 (Kenney Boardgame Pack) or the demonic die, with roll / punch / lock animations.
+## A locked 6 is the red die plus a lock badge: color and shape both say "locked".
 ## Passive view: main.gd handles all input and only toggles the highlight state here.
 
+const Art = preload("res://scripts/art.gd")
 const DEMON := [-3, -2, -1, 1, 2, 3]
-const PIPS := {
-	1: [Vector2(0.5, 0.5)],
-	2: [Vector2(0.27, 0.27), Vector2(0.73, 0.73)],
-	3: [Vector2(0.27, 0.27), Vector2(0.5, 0.5), Vector2(0.73, 0.73)],
-	4: [Vector2(0.27, 0.27), Vector2(0.73, 0.27), Vector2(0.27, 0.73), Vector2(0.73, 0.73)],
-	5: [Vector2(0.27, 0.27), Vector2(0.73, 0.27), Vector2(0.5, 0.5), Vector2(0.27, 0.73), Vector2(0.73, 0.73)],
-	6: [Vector2(0.28, 0.24), Vector2(0.28, 0.5), Vector2(0.28, 0.76), Vector2(0.72, 0.24), Vector2(0.72, 0.5), Vector2(0.72, 0.76)],
-}
 
 var value: int = 3
 var owner_idx: int = 0
@@ -41,6 +35,9 @@ var tone: Color = Color("#ffd400"):
 			queue_redraw()
 var burst: float = 0.0
 var _t: float = 0.0
+## Bumped by every set_value/roll_to: a roll still animating when the die gets a new value
+## stops instead of painting its old result over the real one.
+var _roll_id: int = 0
 
 
 func setup(s: float) -> void:
@@ -57,6 +54,8 @@ func _process(delta: float) -> void:
 
 
 func set_value(v: int) -> void:
+	_roll_id += 1
+	rotation = 0.0
 	value = v
 	queue_redraw()
 
@@ -80,6 +79,8 @@ func _end_burst() -> void:
 
 
 func roll_to(final: int, dur: float = 0.7) -> void:
+	_roll_id += 1
+	var id := _roll_id
 	var el := 0.0
 	while el < dur:
 		value = DEMON.pick_random() if demonic else randi_range(1, 6)
@@ -90,6 +91,8 @@ func roll_to(final: int, dur: float = 0.7) -> void:
 		var tw := create_tween()
 		tw.tween_interval(0.06)
 		await tw.finished
+		if id != _roll_id:
+			return   # the die got a new value meanwhile
 		el += 0.06
 	rotation = 0.0
 	value = final
@@ -101,66 +104,52 @@ func _draw() -> void:
 	var s := size.x
 	var r := Rect2(Vector2.ZERO, size)
 	if demonic:
-		_draw_demonic(s)
+		_draw_demonic(s, r)
 		return
 	var locked := value == 6
-	if locked:
-		var pulse := 0.5 + 0.5 * sin(_t * 3.0)
-		for i in 3:
-			var g := 3.0 + i * 4.0 + pulse * 3.0
-			_box(r.grow(g), Color(1, 0.12, 0.12, 0.08 + 0.05 * pulse), s * 0.2 + g)
-	var body := Color("#ff2e2e") if locked else Color("#ece6da")
-	var pip := Color("#1a0505") if locked else Color("#15151c")
-	_box(r, body, s * 0.18, Color(0, 0, 0, 0.35), 2)
-	if PIPS.has(value):
-		for pp in PIPS[value]:
-			draw_circle(pp * s, s * 0.085, pip)
 	if selectable:
-		var a := 1.0 if hover else 0.5 + 0.45 * sin(_t * 6.0)
-		_box_outline(r.grow(5), Color(tone, a), s * 0.2 + 5, 5 if hover else 3)
+		draw_texture_rect(Art.FX_LIGHT, r.grow(s * 0.4), false, Color(tone, 0.3 if hover else 0.14))
+	if locked:
+		var pulse := 0.5 + 0.5 * sin(_t * 2.0)
+		draw_texture_rect(Art.FX_LIGHT, r.grow(s * 0.55), false, Color(Art.RED, 0.2 + 0.1 * pulse))
+	var tex := Art.die(value, locked)
+	draw_texture_rect(tex, Rect2(Vector2(2, 4), size), false, Color(0, 0, 0, 0.45))
+	draw_texture_rect(tex, r, false)
+	if locked:
+		var lr := Rect2(s * 0.68, -s * 0.16, s * 0.44, s * 0.44)
+		draw_texture_rect(Art.LOCK, Rect2(lr.position + Vector2(1.5, 2.0), lr.size), false, Color(0, 0, 0, 0.75))
+		draw_texture_rect(Art.LOCK, lr, false, Art.YELLOW)
+	if selectable:
+		var a := 1.0 if hover else 0.6 + 0.2 * sin(_t * 2.5)
+		draw_style_box(Art.cached_box("selt", Art.FRAME_SELECT_THIN, 10, Color(tone, a)), r.grow(7.0 if hover else 5.0))
 		if hover and preview != "":
 			_badge(preview, s)
 	if burst > 0.0:
-		draw_arc(Vector2(s, s) * 0.5, s * 0.5 + burst * s * 0.7, 0, TAU, 48, Color(1, 0.2, 0.2, 1.0 - burst), 4.0, true)
+		var g := s * (0.45 + burst * 1.1)
+		var c := r.get_center()
+		draw_texture_rect(Art.FX_RING, Rect2(c - Vector2(g, g), Vector2(g, g) * 2.0), false, Color(Art.RED, 1.0 - burst))
+		var st := s * (0.3 + burst * 0.9)
+		draw_texture_rect(Art.FX_STAR, Rect2(c - Vector2(st, st), Vector2(st, st) * 2.0), false, Color(Art.YELLOW, (1.0 - burst) * 0.85))
 
 
 ## Small "3→5" style label sitting on the top edge of the die.
 func _badge(txt: String, s: float) -> void:
-	var f := get_theme_default_font()
-	var fs := 13
-	var w := f.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x + 16.0
-	var rr := Rect2(Vector2((s - w) / 2.0, -12), Vector2(w, 22))
-	_box(rr, Color("#111118"), 6, tone, 2)
-	var base := rr.position.y + 11.0 + (f.get_ascent(fs) - f.get_descent(fs)) / 2.0
+	var f := Art.font("num")
+	var fs := 16
+	var w := f.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x + 20.0
+	var rr := Rect2(Vector2((s - w) / 2.0, -16), Vector2(w, 24))
+	draw_style_box(Art.cached_box("badge", Art.FRAME_TOOLTIP, 6, tone), rr)
+	var base := rr.position.y + 12.0 + (f.get_ascent(fs) - f.get_descent(fs)) / 2.0
 	draw_string(f, Vector2(rr.position.x, base), txt, HORIZONTAL_ALIGNMENT_CENTER, w, fs, Color.WHITE)
 
 
-func _draw_demonic(s: float) -> void:
-	var red := Color("#ff2e2e")
-	draw_colored_polygon(PackedVector2Array([Vector2(s * 0.10, s * 0.12), Vector2(s * 0.02, -s * 0.20), Vector2(s * 0.34, s * 0.04)]), red)
-	draw_colored_polygon(PackedVector2Array([Vector2(s * 0.90, s * 0.12), Vector2(s * 0.98, -s * 0.20), Vector2(s * 0.66, s * 0.04)]), red)
-	_box(Rect2(Vector2.ZERO, size), Color("#0a0a0e"), s * 0.18, red, 3)
-	var txt := "?" if value == 0 else ("%+d" % value)
-	var f := get_theme_default_font()
-	var fs := int(s * 0.42)
+func _draw_demonic(s: float, r: Rect2) -> void:
+	draw_texture_rect(Art.FX_LIGHT, r.grow(s * 0.6), false, Color(Art.RED, 0.22))
+	draw_texture_rect(Art.DEMON_HORNS, Rect2(s * 0.16, -s * 0.46, s * 0.68, s * 0.68), false, Art.RED)
+	draw_texture_rect(Art.DEMON_BLANK, r.grow(3), false, Art.RED)
+	draw_texture_rect(Art.DEMON_BLANK, r, false, Color("#170a0e"))
+	var txt := "?" if value == 0 else ("%+d" % value).replace("-", "−")
+	var f := Art.font("num")
+	var fs := int(s * 0.5)
 	var base := s / 2.0 + (f.get_ascent(fs) - f.get_descent(fs)) / 2.0
-	draw_string(f, Vector2(0, base), txt, HORIZONTAL_ALIGNMENT_CENTER, s, fs, red)
-
-
-func _box(r: Rect2, col: Color, rad: float, border: Color = Color(0, 0, 0, 0), bw: int = 0) -> void:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = col
-	sb.set_corner_radius_all(int(rad))
-	if bw > 0:
-		sb.border_color = border
-		sb.set_border_width_all(bw)
-	draw_style_box(sb, r)
-
-
-func _box_outline(r: Rect2, col: Color, rad: float, bw: int) -> void:
-	var sb := StyleBoxFlat.new()
-	sb.draw_center = false
-	sb.border_color = col
-	sb.set_border_width_all(bw)
-	sb.set_corner_radius_all(int(rad))
-	draw_style_box(sb, r)
+	draw_string(f, Vector2(0, base), txt, HORIZONTAL_ALIGNMENT_CENTER, s, fs, Art.RED)

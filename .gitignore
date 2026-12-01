@@ -1,0 +1,4 @@
+# screenshots written by the test suite (--visual) and by --shots
+ux_*.png
+test_after_*.png
+shot_*.png
