@@ -10,7 +10,7 @@ unless the note below says otherwise.
 | File | What it is | Shown at | Notes |
 |---|---|---|---|
 | `table/summoning_circle.png` | Circle in the middle of the table | 540 × 540 | White lines, tinted red, slowly rotates |
-| `table/table.jpg` | Table surface | tiled | Full color, darkened in the engine |
+| `table/table_lit.jpg` | Table surface with the lamp light | 1280 × 720 (made at 1920 × 1080) | Full color. Baked from `table.jpg` and `fx/spot.png` by `tools/bake_table.py`; `table.jpg` itself is not exported |
 | `icons/portrait_0.png` | You | 34 × 34 | Tinted yellow |
 | `icons/portrait_1.png` | First bot | 34 × 34 | Tinted purple |
 | `icons/portrait_2.png` | Second bot | 34 × 34 | Tinted red |
@@ -22,6 +22,10 @@ unless the note below says otherwise.
 | `ui/frame_*.png` | 9-slice frames (Kenney) | stretched | Keep the corner size (10 or 20 px) |
 | `fx/*.png` | Lights and sparks | various | White, drawn additively |
 | `sfx/*.ogg` | Sound effects | — | `_1`, `_2`, … are variants picked at random; volumes in `scripts/sfx.gd` |
+
+Fonts are MSDF and their glyphs are pre-rendered at import (the `preload` list in each
+`fonts/*.import`), so the browser never builds a glyph while you play. A new character in
+a text needs to be added to that list, or it is built on first use and the frame stutters.
 
 Portraits are square icons for now. A bigger portrait needs a layout change in
 `scripts/main.gd` (`_build_panel`).

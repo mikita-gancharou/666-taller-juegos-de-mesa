@@ -414,23 +414,15 @@ func _pile_label(txt: String, pos: Vector2) -> Label:
 	return l
 
 
-## The table: Poly Haven wood under a warm Kenney light, the summoning circle and the
+## The table: Poly Haven wood under a warm Kenney light (pre-baked), the summoning circle and the
 ## empty pile slots. Everything here ignores the mouse, so clicks still reach _gui_input.
 func _build_table() -> void:
 	var t := TextureRect.new()
-	t.texture = Art.TABLE
-	t.stretch_mode = TextureRect.STRETCH_TILE
+	t.texture = Art.TABLE   # one opaque layer: the lamp light is already baked in
+	t.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	t.stretch_mode = TextureRect.STRETCH_SCALE
 	t.set_anchors_preset(Control.PRESET_FULL_RECT)
-	t.modulate = Color(0.42, 0.34, 0.34)
 	add_child(t)
-	var lamp := TextureRect.new()
-	lamp.texture = Art.FX_SPOT
-	lamp.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	lamp.position = Vector2(90, -330)
-	lamp.size = Vector2(1100, 1100)
-	lamp.modulate = Color(1.0, 0.5, 0.36, 0.30)
-	lamp.material = Art.additive()
-	add_child(lamp)
 	circle_rect = TextureRect.new()
 	circle_rect.texture = Art.CIRCLE
 	circle_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -447,7 +439,7 @@ func _build_table() -> void:
 		for pos in [DECK_POS, MARKET_POS[0], MARKET_POS[1], MARKET_POS[2], DISCARD_POS]:
 			slots.draw_style_box(sb, Rect2(pos, CARD_SIZE)))
 	add_child(slots)
-	for c in [t, lamp, circle_rect, slots]:
+	for c in [t, circle_rect, slots]:
 		c.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 

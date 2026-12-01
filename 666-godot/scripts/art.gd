@@ -9,7 +9,8 @@ const RED := Color("#ff2e2e")
 const INK := Color("#120d12")
 const BONE := Color("#ece3d0")
 
-const TABLE := preload("res://art/table/table.jpg")
+## Wood, darkening and lamp light baked into one image (tools/bake_table.py).
+const TABLE := preload("res://art/table/table_lit.jpg")
 const CIRCLE := preload("res://art/table/summoning_circle.png")
 
 const FRAME_PANEL := preload("res://art/ui/frame_panel.png")
@@ -49,7 +50,6 @@ const DEMON_BLANK := preload("res://art/dice/demon_blank.png")
 const LOCK := preload("res://art/dice/lock.png")
 
 const FX_LIGHT := preload("res://art/fx/light.png")
-const FX_SPOT := preload("res://art/fx/spot.png")
 const FX_STAR := preload("res://art/fx/star.png")
 const FX_RING := preload("res://art/fx/ring.png")
 

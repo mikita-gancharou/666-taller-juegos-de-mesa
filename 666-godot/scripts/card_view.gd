@@ -104,9 +104,12 @@ func _draw() -> void:
 
 func _draw_back(r: Rect2) -> void:
 	draw_style_box(Art.cached_box("back", Art.FRAME_CARD_BACK, 10, Color(Art.RED, 0.85)), r)
-	_glow(Vector2(50, 62), 52, Art.RED)
+	var small := zoom < 0.6   # cards in a bot's hand: the glow and "666" are invisible there
+	if not small:
+		_glow(Vector2(50, 62), 52, Art.RED)
 	_icon(Art.SIGIL, Rect2(20, 32, 60, 60), Art.RED)
-	_text("666", Vector2(50, 112), 16, Art.RED, "title")
+	if not small:
+		_text("666", Vector2(50, 112), 16, Art.RED, "title")
 
 
 func _icon(tex: Texture2D, rect: Rect2, col: Color, flip_v: bool = false) -> void:
