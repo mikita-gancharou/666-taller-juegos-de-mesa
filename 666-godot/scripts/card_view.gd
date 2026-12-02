@@ -107,7 +107,11 @@ func _draw_back(r: Rect2) -> void:
 	var small := zoom < 0.6   # cards in a bot's hand: the glow and "666" are invisible there
 	if not small:
 		_glow(Vector2(50, 62), 52, Art.RED)
-	_icon(Art.SIGIL, Rect2(20, 32, 60, 60), Art.RED)
+	# The sigil file points down (title and win screen); on the back it is turned point up,
+	# rotated 180° about its centre (50, 62).
+	draw_set_transform_matrix(_xf * Transform2D(PI, Vector2(100, 124)))
+	draw_texture_rect(Art.SIGIL, Rect2(20, 32, 60, 60), false, Art.RED)
+	draw_set_transform_matrix(_xf)
 	if not small:
 		_text("666", Vector2(50, 112), 16, Art.RED, "title")
 

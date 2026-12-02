@@ -14,7 +14,7 @@ unless the note below says otherwise.
 | `icons/portrait_0.png` | You | 34 × 34 | Tinted yellow |
 | `icons/portrait_1.png` | First bot | 34 × 34 | Tinted purple |
 | `icons/portrait_2.png` | Second bot | 34 × 34 | Tinted red |
-| `icons/sigil.png` | Logo sigil: card back, title, win screen | up to 150 × 150 | Tinted red |
+| `icons/sigil.png` | Logo sigil: card back (drawn turned point up), title, win screen | up to 150 × 150 | Tinted red |
 | `icons/demon_horns.png` | Horns above the demonic die | 48 × 48 | Tinted red |
 | `icons/card_*.png` | Card icons (basic, smash, shield, gamble, reroll, pact) | 56 × 56 | Tinted by card type |
 | `dice/demon_blank.png` | Body of the demonic die | 70 × 70 | Drawn twice: red outline, dark body |
