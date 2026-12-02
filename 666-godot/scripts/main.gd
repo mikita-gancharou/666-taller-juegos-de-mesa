@@ -22,8 +22,12 @@ const Sfx = preload("res://scripts/sfx.gd")
 
 signal human_input(data: Dictionary)
 signal turn_started(p: int)
+signal hand_revealed
 
-const NAMES := ["YOU", "RIVAL 1", "RIVAL 2"]
+## Seat 0 is the big panel at the bottom left, seats 1 and 2 are at the top. With one
+## player, seats 1 and 2 are bots; in hot seat, seats 0..player_count-1 are people.
+static var player_count: int = 1   # static, so PLAY AGAIN (a scene reload) keeps the choice
+var names: Array = ["YOU", "RIVAL 1", "RIVAL 2"]
 const NAME_COLORS := ["#ffd400", "#b388ff", "#ff6b6b"]
 const DEMON_FACES := [-3, -2, -1, 1, 2, 3]
 const DECK_POS := Vector2(340, 222)
@@ -36,6 +40,9 @@ const CARD_SIZE := Vector2(100, 140)
 const PANEL_RECTS := [Rect2(30, 470, 290, 230), Rect2(30, 20, 400, 175), Rect2(850, 20, 400, 175)]
 const BOT_HAND_SCALE := 0.42
 const BOT_HAND_OFFSET := Vector2(270, 62)
+# Player 1's panel shows card backs too while someone else has the screen (hot seat).
+const P0_HAND_OFFSET := Vector2(170, 146)
+const P0_HAND_SCALE := 0.36
 const TONE_UP := Color("#46e08a")
 const TONE_DOWN := Color("#ff8a3d")
 const TONE_RANDOM := Color("#ffd400")
@@ -112,12 +119,20 @@ var rules_overlay: Control    # rules or credits
 var back_button: Button
 var title_overlay: Control
 var win_overlay: Control
+var pass_overlay: Control      # hot seat: covers the table between two people's turns
+var bottom_root: Control       # the face-up hand at the bottom of the table
+var name_labels: Array = []
+## Seat whose hand lies face up at the bottom; -1 while it has to stay hidden (hot seat).
+var viewer: int = 0
+## Seat choosing which of its dice drops (defend mode), -1 otherwise.
+var defending: int = -1
 
 
 func _ready() -> void:
 	randomize()
 	build_ui()
 	if test_mode:
+		player_count = 1   # tests opt into hot seat themselves
 		return
 	var args: PackedStringArray = OS.get_cmdline_user_args()
 	autoplay = args.has("--autoplay")
@@ -127,6 +142,7 @@ func _ready() -> void:
 		_take_shots()
 	if autoplay:
 		started = true
+		_apply_players()
 		start_game()
 	else:
 		show_title()
@@ -149,7 +165,7 @@ func _process(delta: float) -> void:
 		hv.position.y = _ease_to(hv.position.y, HAND_Y - lift, k)
 	for i in 3:
 		var mv = market_views[i]
-		var ml := 8.0 if (i == hover_market and mode == "turn" and hands[0].size() < 5) else 0.0
+		var ml := 8.0 if (i == hover_market and mode == "turn" and _viewer_hand().size() < 5) else 0.0
 		mv.position.y = _ease_to(mv.position.y, MARKET_POS[i].y - ml, k)
 	_update_panels()
 	if discard_hl.visible:
@@ -178,7 +194,7 @@ func _update_panels() -> void:
 			var hot := ti == hover_target
 			sb.shadow_color = Color(col, 0.35 if hot else 0.12 + 0.08 * sin(pulse_t * 2.5))
 			sb.shadow_size = 16 if hot else 10
-		elif p == 0 and mode == "defend":
+		elif p == defending and mode == "defend":
 			col = TONE_DOWN
 			sb.shadow_color = Color(TONE_DOWN, 0.2 + 0.1 * sin(pulse_t * 2.5))
 			sb.shadow_size = 14
@@ -288,10 +304,9 @@ func build_ui() -> void:
 	hint_label.clip_text = true
 	add_child(hint_label)
 
-	var hr := Control.new()
-	hr.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(hr)
-	hand_roots[0] = hr
+	bottom_root = Control.new()
+	bottom_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(bottom_root)
 
 	var lp := Panel.new()
 	lp.position = Vector2(960, 395)
@@ -362,9 +377,10 @@ func _build_panel(p: int) -> void:
 	por.modulate = Color(NAME_COLORS[p])
 	por.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pn.add_child(por)
-	var nl := _label(NAMES[p], 24, Color(NAME_COLORS[p]), "title")
+	var nl := _label(names[p], 24, Color(NAME_COLORS[p]), "title")
 	nl.position = Vector2(58, 14)
 	pn.add_child(nl)
+	name_labels.append(nl)
 	var al := _label("", 15, Color("#ff6b6b"), "cond")
 	al.position = Vector2(r.size.x - 162, 20)
 	al.size = Vector2(142, 20)
@@ -397,12 +413,11 @@ func _build_panel(p: int) -> void:
 	pn.add_child(il)
 	info_labels.append(il)
 
-	if p != 0:
-		var hr := Control.new()
-		hr.position = BOT_HAND_OFFSET
-		hr.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		pn.add_child(hr)
-		hand_roots[p] = hr
+	var hr := Control.new()
+	hr.position = BOT_HAND_OFFSET if p != 0 else P0_HAND_OFFSET
+	hr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pn.add_child(hr)
+	hand_roots[p] = hr
 
 
 func _pile_label(txt: String, pos: Vector2) -> Label:
@@ -569,6 +584,19 @@ func show_title() -> void:
 	tw.tween_property(t, "modulate", Color(1, 1, 1, 0.7), 1.4)
 	tw.tween_property(t, "modulate", Color.WHITE, 1.4)
 	vb.add_child(_centered(_label("Get all three dice to 6 before your two rivals.", 19, Color.WHITE, "body")))
+	var pc := HBoxContainer.new()
+	pc.alignment = BoxContainer.ALIGNMENT_CENTER
+	pc.add_theme_constant_override("separation", 10)
+	pc.add_child(_label("PLAYERS", 18, Color(1, 1, 1, 0.7), "cond"))
+	var group := ButtonGroup.new()
+	for n in [1, 2, 3]:
+		var b := _button(str(n), 18)
+		b.toggle_mode = true
+		b.button_group = group
+		b.button_pressed = n == player_count
+		b.pressed.connect(func(): player_count = n)
+		pc.add_child(b)
+	vb.add_child(pc)
 	var hb := HBoxContainer.new()
 	hb.alignment = BoxContainer.ALIGNMENT_CENTER
 	hb.add_theme_constant_override("separation", 16)
@@ -593,7 +621,41 @@ func _start_from_title() -> void:
 	var tw := create_tween()
 	tw.tween_property(ov, "modulate:a", 0.0, 0.4)
 	tw.tween_callback(ov.queue_free)
+	_apply_players()
 	start_game()
+
+
+## Names and seats for the chosen player count; hides the bottom hand in hot seat.
+func _apply_players() -> void:
+	if not hot_seat():
+		names = ["YOU", "RIVAL 1", "RIVAL 2"]
+	else:
+		names = []
+		for p in 3:
+			names.append("PLAYER %d" % (p + 1) if p < player_count else "RIVAL")
+	for p in name_labels.size():
+		name_labels[p].text = names[p]
+	set_viewer(-1 if hot_seat() else 0)
+
+
+## Hot seat: cover the table until the next person takes the mouse, then show their hand.
+func _pass_to(p: int) -> void:
+	set_viewer(-1)
+	pass_overlay = _make_overlay(0.93)
+	var vb: VBoxContainer = pass_overlay.get_meta("vb")
+	var t := _centered(_label(names[p], 64, Color(NAME_COLORS[p]), "title"))
+	_title_shadow(t)
+	vb.add_child(t)
+	vb.add_child(_centered(_label("Pass the mouse to %s." % names[p], 20, Color.WHITE, "body")))
+	var show := _button("SHOW MY HAND", 22)
+	show.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	show.pressed.connect(func(): hand_revealed.emit())
+	vb.add_child(show)
+	await hand_revealed
+	if is_instance_valid(pass_overlay):
+		pass_overlay.queue_free()
+	pass_overlay = null
+	set_viewer(p)
 
 
 func show_rules() -> void:
@@ -637,6 +699,8 @@ func _close_rules() -> void:
 const RULES_TEXT := """[center][color=#ff2e2e][font_size=30]RULES[/font_size][/color][/center]
 [color=#ffd400]GOAL[/color]  Be the first to have all three dice on 6.
 
+[color=#ffd400]PLAYERS[/color]  1 player against two bots, or 2–3 players sharing one screen. Between turns the table hides your hand until you press SHOW MY HAND.
+
 [color=#ffd400]SETUP[/color]  Everyone starts with three dice on 3 and three cards. Three cards lie face up: the market.
 
 [color=#ffd400]YOUR TURN[/color]  2 actions, or 3 while you have a locked 6. An action is one of:
@@ -671,18 +735,19 @@ func show_win(w: int) -> void:
 	mode = ""
 	clear_selection()
 	_close_rules()
-	add_log("\n[color=#ff4040]%s %s[/color]" % [NAMES[w], vb_(w, "wins", "win")])
+	add_log("\n[color=#ff4040]%s %s[/color]" % [names[w], vb_(w, "wins", "win")])
 	set_status("")
 	set_hint("")
 	if autoplay:
-		print("WINNER: %s after %d turns" % [NAMES[w], turn_number])
+		print("WINNER: %s after %d turns" % [names[w], turn_number])
 		get_tree().quit()
 		return
 	await wait(1.2)
 	win_overlay = _make_overlay(0.9)
 	win_overlay.modulate.a = 0.0
 	var vb: VBoxContainer = win_overlay.get_meta("vb")
-	sfx.play("win" if w == 0 else "lose", 1.0 if w == 0 else 0.7)   # the same bell, lower when you lose
+	var won := not is_bot(w)   # a person won; in hot seat, any of them
+	sfx.play("win" if won else "lose", 1.0 if won else 0.7)   # the same bell, lower when you lose
 	vb.add_child(_sigil_block(120))
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -695,12 +760,12 @@ func show_win(w: int) -> void:
 		d.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		row.add_child(d)
 	vb.add_child(row)
-	var head := "YOU WIN" if w == 0 else "YOU LOSE"
-	var hl := _centered(_label(head, 44, Art.YELLOW if w == 0 else Color.WHITE, "title"))
+	var head := "%s WINS" % names[w] if hot_seat() else ("YOU WIN" if won else "YOU LOSE")
+	var hl := _centered(_label(head, 44, Art.YELLOW if won else Color.WHITE, "title"))
 	_title_shadow(hl)
 	vb.add_child(hl)
-	if w != 0:
-		vb.add_child(_centered(_label("%s wins" % NAMES[w], 20, Color(1, 1, 1, 0.7), "body")))
+	if not hot_seat() and not won:
+		vb.add_child(_centered(_label("%s wins" % names[w], 20, Color(1, 1, 1, 0.7), "body")))
 	var again := _button("PLAY AGAIN", 20)
 	again.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	again.pressed.connect(_restart_after_click)
@@ -834,6 +899,8 @@ func run_turn(p: int) -> void:
 	add_log("\n[color=#777]Turn %d:[/color] %s%s" % [turn_number, pn(p), "  [color=#ff4040]+1 action[/color]" if bonus else ""])
 	update_labels()
 	if not is_bot(p):
+		if hot_seat():
+			await _pass_to(p)
 		toast("YOUR TURN")
 	await wait(0.25)
 	while actions_left > 0 and not game_over:
@@ -850,6 +917,8 @@ func run_turn(p: int) -> void:
 		update_labels()
 	turn_active = false
 	update_labels()
+	if hot_seat() and not is_bot(p):
+		set_viewer(-1)   # the next person must not see this hand
 	if game_over:
 		return
 	set_status("")
@@ -872,7 +941,7 @@ func can_act(p: int) -> bool:
 # ---------------------------------------------------------------- bots
 
 func bot_action(p: int) -> void:
-	set_status("%s's turn" % NAMES[p])
+	set_status("%s's turn" % names[p])
 	set_hint("")
 	await wait(randf_range(0.45, 0.85))
 	var act: Dictionary = BotAI.choose(p, dice, hands[p], market)
@@ -898,31 +967,42 @@ func human_action() -> void:
 	set_hint("")
 	match String(data.type):
 		"draw":
-			await do_draw(0, data.slot)
+			await do_draw(current, data.slot)
 		"play":
-			await play_card(0, data.card, data.params)
+			await play_card(current, data.card, data.params)
 
 
-## A rival cursed the human: ask which die drops — but only if it matters.
-func human_defend(attacker: int, cands: Array, n: int) -> int:
+## Someone cursed a person: that person picks which die drops, but only if it matters.
+## In hot seat the attacker's hand is hidden while the defender has the mouse.
+func human_defend(attacker: int, o: int, cands: Array, n: int) -> int:
 	var distinct := {}
 	for x in cands:
-		distinct[dice[0][x]] = true
+		distinct[dice[o][x]] = true
 	if distinct.size() == 1:
-		return cands[0]   # every option gives the same result — no question needed
+		return cands[0]   # every option gives the same result: no question needed
+	var keep := viewer
+	if hot_seat() and viewer != o:
+		set_viewer(-1)
 	clear_selection()
 	for x in cands:
-		var v: int = dice[0][x]
-		targets.append(_t_die(0, x, {"die": x}, TONE_DOWN, "%d→%d" % [v, maxi(1, v - n)]))
+		var v: int = dice[o][x]
+		targets.append(_t_die(o, x, {"die": x}, TONE_DOWN, "%d→%d" % [v, maxi(1, v - n)]))
+	defending = o
 	mode = "defend"
 	_refresh_target_visuals()
-	set_status("%s plays −%d on you. Pick the die that drops." % [NAMES[attacker], n])
+	if hot_seat():
+		set_status("%s plays −%d on %s. %s picks the die that drops." % [names[attacker], n, names[o], names[o]])
+	else:
+		set_status("%s plays −%d on you. Pick the die that drops." % [names[attacker], n])
 	set_hint("")
 	var r: Dictionary = await human_input
 	mode = ""
+	defending = -1
 	clear_selection()
 	set_status("")
 	set_hint("")
+	if viewer != keep:
+		set_viewer(keep)
 	return int(r.die)
 
 
@@ -943,7 +1023,10 @@ func _input(event: InputEvent) -> void:
 			KEY_ESCAPE:
 				cancel = true
 			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
-				if is_instance_valid(rules_overlay):
+				if is_instance_valid(pass_overlay) and not is_instance_valid(rules_overlay):
+					hand_revealed.emit()
+					get_viewport().set_input_as_handled()
+				elif is_instance_valid(rules_overlay):
 					_close_rules()
 					get_viewport().set_input_as_handled()
 				elif is_instance_valid(title_overlay) and not started:
@@ -1028,7 +1111,7 @@ func _click_hand(i: int) -> void:
 	if i == sel_idx:
 		cancel_selection()
 		return
-	var card: Dictionary = hands[0][i]
+	var card: Dictionary = _viewer_hand()[i]
 	if String(card.kind) == "shield":
 		cancel_selection()
 		toast("SHIELD plays itself when someone attacks your 6.")
@@ -1045,7 +1128,7 @@ func select_card(i: int) -> void:
 	sel_stage = 0
 	sel_die = -1
 	hover_target = -1
-	var card: Dictionary = hands[0][i]
+	var card: Dictionary = _viewer_hand()[i]
 	targets = compute_targets(card, 0)
 	if String(card.kind) == "dual" and targets.size() == 1 and String(targets[0].kind) == "die":
 		sel_die = int(targets[0].params.die)   # only one of your dice can take +1
@@ -1059,7 +1142,7 @@ func select_card(i: int) -> void:
 func _commit_target(t: int) -> void:
 	if t < 0 or t >= targets.size() or sel_idx < 0:
 		return
-	var card: Dictionary = hands[0][sel_idx]
+	var card: Dictionary = _viewer_hand()[sel_idx]
 	var tg: Dictionary = targets[t]
 	if String(card.kind) == "dual" and sel_stage == 0:
 		sel_die = int(tg.params.die)
@@ -1078,7 +1161,7 @@ func _commit_target(t: int) -> void:
 func _try_draw(slot: int) -> void:
 	if market[slot] == null:
 		return
-	if hands[0].size() >= 5:
+	if _viewer_hand().size() >= 5:
 		toast("Hand is full. Play a card first.")
 		sfx.play("error")
 		return
@@ -1096,9 +1179,9 @@ func _emit_input(d: Dictionary) -> void:
 
 
 func _begin_drag() -> void:
-	if mode != "turn" or press_idx < 0 or press_idx >= hands[0].size():
+	if mode != "turn" or press_idx < 0 or press_idx >= _viewer_hand().size():
 		return
-	var card: Dictionary = hands[0][press_idx]
+	var card: Dictionary = _viewer_hand()[press_idx]
 	if String(card.kind) == "shield":
 		return
 	if sel_idx != press_idx or sel_stage != 0:
@@ -1138,51 +1221,56 @@ func cancel_selection() -> void:
 
 # ---------------------------------------------------------------- targets
 
-## Every sensible target of a card for the human. Pointless targets (a rival with
-## nothing that can drop, PACT/REROLL on your locked 6, GAMBLE that can only hurt you)
-## are left out. A card with no target at all can be thrown on the DISCARD pile.
+## Every sensible target of a card for the person at the bottom (the viewer). Pointless
+## targets (a rival with nothing that can drop, PACT/REROLL on your locked 6, GAMBLE that
+## can only hurt you) are left out. A card with no target at all can go on the DISCARD pile.
 func compute_targets(card: Dictionary, stage: int = 0) -> Array:
 	var res: Array = []
+	var me := viewer
+	var rivals: Array = []
+	for o in 3:
+		if o != me:
+			rivals.append(o)
 	match String(card.kind):
 		"basic":
 			var n: int = card.value
 			for d in 3:
-				var v: int = dice[0][d]
+				var v: int = dice[me][d]
 				if v < 6:
-					res.append(_t_die(0, d, {"mode": "self", "die": d}, TONE_UP, "%d→%d" % [v, mini(6, v + n)]))
-			for o in [1, 2]:
+					res.append(_t_die(me, d, {"mode": "self", "die": d}, TONE_UP, "%d→%d" % [v, mini(6, v + n)]))
+			for o in rivals:
 				if droppable(o):
 					res.append(_t_player(o, {"mode": "rival", "target": o}, TONE_DOWN, "−%d, THEY PICK THE DIE" % n))
 		"dual":
 			if stage == 0:
 				for d in 3:
-					var v: int = dice[0][d]
+					var v: int = dice[me][d]
 					if v < 6:
-						res.append(_t_die(0, d, {"die": d}, TONE_UP, "%d→%d" % [v, v + 1]))
+						res.append(_t_die(me, d, {"die": d}, TONE_UP, "%d→%d" % [v, v + 1]))
 			else:
-				for o in [1, 2]:
+				for o in rivals:
 					if droppable(o):
 						res.append(_t_player(o, {"die": sel_die, "target": o}, TONE_DOWN, "−1, THEY PICK THE DIE"))
 				if res.is_empty():
-					res.append(_t_player(1, {"die": sel_die, "target": 1}, TONE_DOWN, "NO DIE CAN DROP"))
+					res.append(_t_player(rivals[0], {"die": sel_die, "target": rivals[0]}, TONE_DOWN, "NO DIE CAN DROP"))
 		"smash":
-			for o in [1, 2]:
+			for o in rivals:
 				for d in 3:
 					if dice[o][d] == 6:
 						res.append(_t_die(o, d, {"target": o, "die": d}, TONE_DOWN, "6→5"))
 		"reroll":
 			for d in 3:
-				if dice[0][d] < 6:
-					res.append(_t_die(0, d, {"target": 0, "die": d}, TONE_RANDOM, "1–6"))
+				if dice[me][d] < 6:
+					res.append(_t_die(me, d, {"target": me, "die": d}, TONE_RANDOM, "1–6"))
 		"pact":
 			for d in 3:
-				if dice[0][d] < 6:
-					res.append(_t_die(0, d, {"target": 0, "die": d}, TONE_RANDOM, "1 or 6"))
+				if dice[me][d] < 6:
+					res.append(_t_die(me, d, {"target": me, "die": d}, TONE_RANDOM, "1 or 6"))
 		"gamble":
 			for o in 3:
 				for d in 3:
 					var v: int = dice[o][d]
-					if (o == 0 and v == 6) or (o != 0 and v == 1):
+					if (o == me and v == 6) or (o != me and v == 1):
 						continue
 					res.append(_t_die(o, d, {"target": o, "die": d}, TONE_RANDOM, "%d–%d" % [maxi(1, v - 3), mini(6, v + 3)]))
 	if res.is_empty() and String(card.kind) != "shield":
@@ -1256,7 +1344,8 @@ func _valid_hover() -> bool:
 
 
 func _board_blocked() -> bool:
-	return is_instance_valid(rules_overlay) or is_instance_valid(title_overlay) or is_instance_valid(win_overlay)
+	return is_instance_valid(rules_overlay) or is_instance_valid(title_overlay) or is_instance_valid(win_overlay) \
+		or is_instance_valid(pass_overlay)
 
 
 func _update_hover() -> void:
@@ -1291,11 +1380,11 @@ func _update_cursor() -> void:
 	if hover_target >= 0:
 		cur = Control.CURSOR_POINTING_HAND
 	elif mode == "turn" and not dragging:
-		if hover_hand >= 0 and hover_hand < hands[0].size():
-			var shield: bool = String(hands[0][hover_hand].kind) == "shield"
+		if hover_hand >= 0 and hover_hand < _viewer_hand().size():
+			var shield: bool = String(_viewer_hand()[hover_hand].kind) == "shield"
 			cur = Control.CURSOR_FORBIDDEN if shield else Control.CURSOR_POINTING_HAND
 		elif hover_market >= 0:
-			cur = Control.CURSOR_FORBIDDEN if hands[0].size() >= 5 else Control.CURSOR_POINTING_HAND
+			cur = Control.CURSOR_FORBIDDEN if _viewer_hand().size() >= 5 else Control.CURSOR_POINTING_HAND
 	if mouse_default_cursor_shape != cur:
 		mouse_default_cursor_shape = cur
 
@@ -1331,13 +1420,13 @@ func _refresh_target_visuals() -> void:
 ## Dim what can't be used right now, so the player doesn't have to click to find out.
 func _refresh_interactivity() -> void:
 	var my_turn := mode == "turn"
-	var full: bool = hands[0].size() >= 5
+	var full: bool = _viewer_hand().size() >= 5
 	for i in 3:
 		market_views[i].dim = my_turn and full
 	for i in hand_views.size():
 		var dimmed := false
-		if my_turn and i < hands[0].size():
-			var c: Dictionary = hands[0][i]
+		if my_turn and i < _viewer_hand().size():
+			var c: Dictionary = _viewer_hand()[i]
 			dimmed = String(c.kind) == "shield" or is_dud(c)
 		hand_views[i].dim = dimmed
 
@@ -1346,8 +1435,8 @@ func _update_info_box() -> void:
 	var card = null
 	var anchor := Vector2.ZERO
 	if not dragging:
-		if hover_hand >= 0 and hover_hand < hands[0].size() and hover_hand < hand_views.size():
-			card = hands[0][hover_hand]
+		if hover_hand >= 0 and hover_hand < _viewer_hand().size() and hover_hand < hand_views.size():
+			card = _viewer_hand()[hover_hand]
 			anchor = Vector2(hand_views[hover_hand].position.x + 50.0, HAND_Y - 34.0)
 		elif hover_market >= 0 and market[hover_market] != null:
 			card = market[hover_market]
@@ -1369,7 +1458,7 @@ func update_prompt() -> void:
 	if mode == "turn":
 		if sel_idx < 0:
 			var acts := "%d action%s left" % [actions_left, "" if actions_left == 1 else "s"]
-			if hands[0].size() >= 5:
+			if _viewer_hand().size() >= 5:
 				set_status("Your turn: %s. Hand is full, play a card." % acts)
 			else:
 				set_status("Your turn: %s" % acts)
@@ -1381,7 +1470,7 @@ func update_prompt() -> void:
 
 
 func _sel_prompt() -> String:
-	var card: Dictionary = hands[0][sel_idx]
+	var card: Dictionary = _viewer_hand()[sel_idx]
 	if targets.size() == 1 and String(targets[0].kind) == "discard":
 		return "%s has no target. Drop it on the discard pile." % card_name(card)
 	match String(card.kind):
@@ -1410,9 +1499,9 @@ func play_card(p: int, card: Dictionary, params: Dictionary) -> void:
 	if idx < 0:
 		return
 	var from := hand_slot(p, idx, hands[p].size())
-	if p == 0 and idx < hand_views.size():
+	if p == viewer and idx < hand_views.size():
 		from.y = hand_views[idx].position.y
-	var sc := 1.0 if p == 0 else BOT_HAND_SCALE
+	var sc := _hand_zoom(p)
 	hands[p].remove_at(idx)
 	refresh_hand(p)
 	var v = spawn_card(card, true, from, sc)
@@ -1493,7 +1582,7 @@ func attack(attacker: int, o: int, n: int) -> void:
 		d = BotAI.choose_defend_die(dice[o], cands, n)
 		await wait(0.25)
 	else:
-		d = await human_defend(attacker, cands, n)
+		d = await human_defend(attacker, o, cands, n)
 	await change_die(o, d, -n)
 
 
@@ -1516,7 +1605,7 @@ func set_die(o: int, d: int, v: int, punch: bool = true) -> void:
 	if v == 6 and old != 6:
 		view.lock_burst()
 		sfx.play("lock")
-		add_log("  [color=#ff4040]%s %s a 6[/color]" % [NAMES[o], vb_(o, "locks", "lock")])
+		add_log("  [color=#ff4040]%s %s a 6[/color]" % [names[o], vb_(o, "locks", "lock")])
 		if check_win(o):
 			return
 		await free_card(o)
@@ -1546,14 +1635,14 @@ func try_shield(o: int, attacker: int, card: Dictionary) -> bool:
 		return false
 	var sh: Dictionary = hands[o][si]
 	var from := hand_slot(o, si, hands[o].size())
-	var sc := 1.0 if o == 0 else BOT_HAND_SCALE
+	var sc := _hand_zoom(o)
 	hands[o].remove_at(si)
 	refresh_hand(o)
 	var v = spawn_card(sh, true, from, sc)
 	await tween_card(v, PLAY_POS + Vector2(50, 30), 1.3, 0.3)
-	add_log("  [color=#ff4040]%s %s %s with SHIELD[/color]" % [NAMES[o], vb_(o, "blocks", "block"), card_name(card)])
+	add_log("  [color=#ff4040]%s %s %s with SHIELD[/color]" % [names[o], vb_(o, "blocks", "block"), card_name(card)])
 	sfx.play("shield")
-	toast("BLOCKED" if o == 0 and not is_bot(0) else "%s BLOCKS" % NAMES[o])
+	toast("BLOCKED" if o == 0 and not hot_seat() and not is_bot(0) else "%s BLOCKS" % names[o])
 	await wait(0.6)
 	sfx.play("deal", 0.85)
 	await tween_card(v, DISCARD_POS, 1.0, 0.25)
@@ -1593,12 +1682,12 @@ func do_draw(p: int, slot: int) -> void:
 	refresh_market()
 	var n: int = hands[p].size()
 	make_room(p, n + 1)
-	var sc := 1.0 if p == 0 else BOT_HAND_SCALE
+	var sc := _hand_zoom(p)
 	var v = spawn_card(c, true, MARKET_POS[slot], 1.0)
 	sfx.play("card_slide")
 	add_log("%s %s %s" % [pn(p), vb_(p, "takes", "take"), card_bb(c)])
 	await tween_card(v, hand_slot(p, n, n + 1), sc, 0.35)
-	if p != 0:
+	if p != viewer:
 		await flip_card(v)
 	v.queue_free()
 	hands[p].append(c)
@@ -1611,11 +1700,11 @@ func deal_to_hand(p: int) -> bool:
 		return false
 	var n: int = hands[p].size()
 	make_room(p, n + 1)
-	var sc := 1.0 if p == 0 else BOT_HAND_SCALE
+	var sc := _hand_zoom(p)
 	var v = spawn_card(c, false, DECK_POS, 1.0)
 	sfx.play("deal")
 	await tween_card(v, hand_slot(p, n, n + 1), sc, 0.22)
-	if p == 0:
+	if p == viewer:
 		await flip_card(v)
 	v.queue_free()
 	hands[p].append(c)
@@ -1681,20 +1770,51 @@ func flip_card(v) -> void:
 	await tw2.finished
 
 
+## Where card i of n in a seat's hand lies: along the bottom for the viewer, in the
+## panel for a bot (small backs). Seat 0 has no backs; its cards fly into its panel.
 func hand_slot(p: int, i: int, n: int) -> Vector2:
-	if p == 0:
+	if p == viewer:
 		var total := n * 112.0 - 12.0
 		return Vector2(640.0 - total / 2.0 + i * 112.0, HAND_Y)
-	return PANEL_RECTS[p].position + BOT_HAND_OFFSET + Vector2(i * 18.0, 0)
+	return PANEL_RECTS[p].position + hand_roots[p].position + Vector2(i * _mini_step(p), 0)
+
+
+func _hand_zoom(p: int) -> float:
+	return 1.0 if p == viewer else _mini_scale(p)
+
+
+func _mini_scale(p: int) -> float:
+	return P0_HAND_SCALE if p == 0 else BOT_HAND_SCALE
+
+
+func _mini_step(p: int) -> float:
+	return 16.0 if p == 0 else 18.0
+
+
+## The hand shown at the bottom (empty while it is hidden).
+func _viewer_hand() -> Array:
+	return hands[viewer] if viewer >= 0 else []
+
+
+## Puts seat v's hand face up at the bottom (-1: nobody's) and redraws every hand.
+func set_viewer(v: int) -> void:
+	viewer = v
+	for c in bottom_root.get_children():
+		bottom_root.remove_child(c)
+		c.queue_free()
+	hand_views = []
+	clear_selection()
+	for p in 3:
+		refresh_hand(p)
 
 
 func make_room(p: int, n_new: int) -> void:
-	if p != 0:
+	if p != viewer:
 		return
 	for i in hand_views.size():
 		var hv = hand_views[i]
 		var tw: Tween = hv.create_tween()
-		tw.tween_property(hv, "position:x", hand_slot(0, i, n_new).x, 0.2)
+		tw.tween_property(hv, "position:x", hand_slot(p, i, n_new).x, 0.2)
 
 
 func die_center(o: int, d: int) -> Vector2:
@@ -1715,26 +1835,33 @@ func refresh_all() -> void:
 
 
 func refresh_hand(p: int) -> void:
-	var root: Control = hand_roots[p]
-	for c in root.get_children():
-		root.remove_child(c)
-		c.queue_free()
-	if p == 0:
+	var mini: Control = hand_roots[p]
+	if mini != null:
+		for c in mini.get_children():
+			mini.remove_child(c)
+			c.queue_free()
+		if p != viewer:
+			for i in hands[p].size():
+				var back = CardView.new()
+				back.card = hands[p][i]
+				back.face_up = false
+				back.zoom = _mini_scale(p)
+				back.position = Vector2(i * _mini_step(p), 0)
+				mini.add_child(back)
+	if p == viewer:
+		for c in bottom_root.get_children():
+			bottom_root.remove_child(c)
+			c.queue_free()
 		hand_views = []
-	var n: int = hands[p].size()
-	for i in n:
-		var cv = CardView.new()
-		cv.card = hands[p][i]
-		if p == 0:
+		var n: int = hands[p].size()
+		for i in n:
+			var cv = CardView.new()
+			cv.card = hands[p][i]
 			cv.face_up = true
-			cv.position = hand_slot(0, i, n)
+			cv.position = hand_slot(p, i, n)
 			cv.base_y = HAND_Y
 			hand_views.append(cv)
-		else:
-			cv.face_up = false
-			cv.zoom = BOT_HAND_SCALE
-			cv.position = Vector2(i * 18.0, 0)
-		root.add_child(cv)
+			bottom_root.add_child(cv)
 	update_labels()
 
 
@@ -1766,7 +1893,7 @@ func update_piles() -> void:
 func update_labels() -> void:
 	for p in 3:
 		action_labels[p].text = ("ACTIONS: %d" % actions_left) if (p == current and turn_active) else ""
-		var extra := "      LOCKED 6: +1 ACTION" if has_six(p) else ""
+		var extra := ("\n" if p == 0 else "      ") + "LOCKED 6: +1 ACTION" if has_six(p) else ""
 		info_labels[p].text = "HAND %d/5%s" % [hands[p].size(), extra]
 
 
@@ -1820,7 +1947,12 @@ func wait(t: float) -> void:
 # ================================================================= HELPERS
 
 func is_bot(p: int) -> bool:
-	return autoplay or p != 0
+	return autoplay or p >= player_count
+
+
+## Two or three people share the screen.
+func hot_seat() -> bool:
+	return player_count > 1 and not autoplay
 
 
 func has_six(p: int) -> bool:
@@ -1839,18 +1971,18 @@ func card_total() -> int:
 
 ## Verb that agrees with the player: "RIVAL 1 rolls", but "YOU roll".
 func vb_(p: int, third: String, base: String) -> String:
-	return base if p == 0 and not autoplay else third
+	return base if names[p] == "YOU" else third
 
 
 ## Whose die, for the log: "YOUR die 2" or "RIVAL 1 die 2".
 func pos_(p: int) -> String:
-	if p == 0 and not autoplay:
+	if names[p] == "YOU":
 		return "[color=%s]YOUR[/color]" % NAME_COLORS[0]
 	return pn(p)
 
 
 func pn(p: int) -> String:
-	return "[color=%s]%s[/color]" % [NAME_COLORS[p], NAMES[p]]
+	return "[color=%s]%s[/color]" % [NAME_COLORS[p], names[p]]
 
 
 func card_name(c: Dictionary) -> String:

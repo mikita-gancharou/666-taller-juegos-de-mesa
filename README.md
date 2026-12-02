@@ -1,6 +1,7 @@
 # SeiSeiSeis!
 
-Turn-based sabotage game with cards and three dice. You play against two bots.
+Turn-based sabotage game with cards and three dice, for three seats: 1 player against two bots,
+or 2–3 people sharing one screen (hot seat), with bots in the empty seats.
 Made with Godot 4.7, played in the browser.
 
 **Play it on itch.io:** https://mikitahancharou.itch.io/seiseiseis
@@ -21,6 +22,8 @@ Full rules: RULES button in the game.
 ## Controls
 
 Drag a card onto a glowing target, or click the card and then the target. Click a market card to take it. Right-click or Esc cancels.
+
+With 2–3 players, choose the number on the title screen. Between turns the table hides every hand until the next player presses SHOW MY HAND.
 
 ## Run from source
 

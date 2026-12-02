@@ -276,8 +276,12 @@ func check_frame() -> void:
 			inv_errors.append("hand %d has %d cards" % [p, m.hands[p].size()])
 	if m.mode != "turn" and m.mode != "defend" and m.mode != "busy" and m.sel_idx != -1:
 		inv_errors.append("card still selected in mode '%s'" % m.mode)
-	if m.mode == "defend" and m.current == 0:
-		inv_errors.append("human asked to defend during own turn")
+	if m.mode == "defend" and m.current == m.defending:
+		inv_errors.append("seat %d asked to defend during its own turn" % m.current)
+	if is_instance_valid(m.pass_overlay) and m.hand_views.size() > 0:
+		inv_errors.append("a hand is face up behind the pass screen")
+	if m.mode == "turn" and m.viewer != m.current:
+		inv_errors.append("turn of seat %d but the bottom shows seat %d" % [m.current, m.viewer])
 
 
 func _on_turn_started(_p: int) -> void:
@@ -726,7 +730,7 @@ func test_games_ai_through_ui() -> void:
 				if m.mode == "turn" and m.actions_left == acts and m.turn_number == tn and m.sel_idx == -1:
 					stuck += 1
 					if stuck > 3:
-						ok(false, "game %d: UI action did not execute" % g)
+						ok(false, "game %d: UI action did not execute: %s, mode %s, hand %d, viewer %d, blocked %s" % [g, str(last_act), m.mode, m.hands[m.current].size(), m.viewer, str(m._board_blocked())])
 						break
 				else:
 					stuck = 0
@@ -742,8 +746,14 @@ func test_games_ai_through_ui() -> void:
 		bump("ai-through-ui turns", m.turn_number)
 
 
+var last_act: Dictionary = {}
+
 func ui_execute_bot_choice() -> void:
-	var act: Dictionary = BotAI.choose(0, m.dice, m.hands[0], m.market)
+	var me: int = m.current
+	var act: Dictionary = BotAI.choose(me, m.dice, m.hands[me], m.market)
+	last_act = act.duplicate()
+	if String(act.get("type", "")) == "play":
+		last_act["kind"] = m.hands[me][act.idx].kind
 	if String(act.get("type", "")) == "draw":
 		bump("ui draws")
 		await click(market_pos(int(act.slot)))
@@ -751,7 +761,7 @@ func ui_execute_bot_choice() -> void:
 	if String(act.get("type", "")) != "play":
 		return
 	var idx: int = act.idx
-	var card: Dictionary = m.hands[0][idx]
+	var card: Dictionary = m.hands[me][idx]
 	var want: Dictionary = act.params
 	bump("ui plays: " + String(card.kind))
 	if randf() < 0.35:
@@ -788,6 +798,45 @@ func _match_target(ts: Array, want: Dictionary, card: Dictionary, stage: int) ->
 					return t
 	bump("ui fallback targets (bot wanted a pointless target)")
 	return ts.pick_random()
+
+
+## Three people on one screen, each turn played through the UI: SHOW MY HAND, then the
+## bot's choice as real clicks; defend prompts answered with random clicks.
+func test_games_hotseat_through_ui() -> void:
+	for g in maxi(1, games / 2):
+		await fresh()
+		m.player_count = 3
+		m._apply_players()
+		inv_errors = []
+		m.turn_started.connect(_on_turn_started)
+		m.start_game()
+		var stuck := 0
+		var t0 := Time.get_ticks_msec()
+		while not m.game_over and m.turn_number < 200 and Time.get_ticks_msec() - t0 < 120000:
+			check_frame()
+			if is_instance_valid(m.pass_overlay):
+				bump("hot seat hand-overs")
+				await click(_pass_button().get_global_rect().get_center())
+			elif m.mode == "turn":
+				var acts: int = m.actions_left
+				var tn: int = m.turn_number
+				await ui_execute_bot_choice()
+				await frames(3)
+				if m.mode == "turn" and m.actions_left == acts and m.turn_number == tn and m.sel_idx == -1:
+					stuck += 1
+					if stuck > 3:
+						ok(false, "hot seat game %d: UI action did not execute: %s, mode %s, viewer %d, blocked %s" % [g, str(last_act), m.mode, m.viewer, str(m._board_blocked())])
+						break
+				else:
+					stuck = 0
+			elif m.mode == "defend":
+				bump("hot seat defend clicks")
+				await click(target_pos(m.targets.pick_random()))
+			else:
+				await frames(1)
+		ok(m.game_over, "hot seat game %d finished (turn %d)" % [g, m.turn_number])
+		ok(inv_errors.is_empty(), "hot seat game %d invariants: %s" % [g, str(inv_errors.slice(0, 5))])
+		bump("hot seat games")
 
 
 ## Chaos test: random clicks, drags, right-clicks and Esc everywhere, invariants checked
@@ -856,6 +905,83 @@ func _tone_pixels_around(img: Image, o: int, d: int, tone: Color) -> int:
 
 
 ## Max ring pixels over several frames (the ring pulses).
+# ---- hot seat: 2-3 people on one screen
+
+func _hot(n: int) -> void:
+	m.player_count = n
+	m._apply_players()
+
+
+func _pass_button() -> Button:
+	var found: Array = m.pass_overlay.find_children("*", "Button", true, false)
+	return found[0] if found.size() > 0 else null
+
+
+func test_hotseat_seats_and_names() -> void:
+	_hot(2)
+	eq(m.names, ["PLAYER 1", "PLAYER 2", "RIVAL"], "names for two people")
+	ok(not m.is_bot(0) and not m.is_bot(1) and m.is_bot(2), "seats 0 and 1 are people, seat 2 a bot")
+	eq(m.viewer, -1, "no hand is face up before the first turn")
+	_hot(3)
+	ok(not m.is_bot(0) and not m.is_bot(1) and not m.is_bot(2), "three people: no bots")
+	_hot(1)
+	eq(m.names[0], "YOU", "one player is YOU again")
+	eq(m.viewer, 0, "and your hand is shown")
+
+
+func test_hotseat_hand_hidden_until_shown() -> void:
+	_hot(2)
+	await setup([[3, 3, 3], [3, 4, 2], [3, 3, 3]], ["b1"], ["b2", "dual"])
+	m.run_turn(1)
+	ok(await wait_until(func(): return is_instance_valid(m.pass_overlay)), "pass screen covers the table")
+	eq(m.hand_views.size(), 0, "no hand is face up behind it")
+	await click(market_pos(0))
+	eq(m.hands[1].size(), 2, "a click on the covered table does nothing")
+	await click(_pass_button().get_global_rect().get_center())
+	ok(await wait_until(func(): return m.mode == "turn"), "PLAYER 2's turn starts after SHOW MY HAND")
+	eq(m.viewer, 1, "PLAYER 2's hand is at the bottom")
+	eq(m.hand_views.size(), 2, "both of PLAYER 2's cards are shown")
+	await click(hand_pos(0))
+	ok(m.die_views[1][1].selectable, "PLAYER 2 targets their own dice in the top panel")
+	ok(not m.die_views[0][0].selectable, "not PLAYER 1's dice")
+	await click(die_pos(1, 1))
+	ok(await action_done(2), "the play goes through")
+	eq(m.dice[1][1], 6, "PLAYER 2's die rose from 4 to 6")
+
+
+func test_hotseat_defender_hides_attacker_hand() -> void:
+	_hot(2)
+	await setup([[3, 3, 3], [3, 5, 2], [3, 3, 3]], ["b1"])
+	m.run_turn(0)
+	ok(await wait_until(func(): return is_instance_valid(m.pass_overlay)), "pass screen for PLAYER 1")
+	await key(KEY_ENTER)
+	ok(await wait_until(func(): return m.mode == "turn"), "Enter shows PLAYER 1's hand")
+	await click(hand_pos(0))
+	await click(panel_pos(1))
+	ok(await wait_until(func(): return m.mode == "defend"), "PLAYER 2 is asked which die drops")
+	eq(m.defending, 1, "PLAYER 2 is the one choosing")
+	eq(m.viewer, -1, "PLAYER 1's hand is hidden while PLAYER 2 has the mouse")
+	ok(m.status_label.text.contains("PLAYER 2 picks"), "the prompt names the defender")
+	await click(die_pos(1, 2))
+	ok(await wait_until(func(): return m.mode == "turn" or not m.turn_active), "the curse resolves")
+	eq(m.dice[1][2], 1, "PLAYER 2's chosen die dropped from 2 to 1")
+	eq(m.viewer, 0, "PLAYER 1's hand comes back")
+
+
+func test_hotseat_win_names_the_winner() -> void:
+	_hot(2)
+	await setup([[6, 6, 5], [3, 3, 3], [3, 3, 3]], ["b1"])
+	m.run_turn(0)
+	ok(await wait_until(func(): return is_instance_valid(m.pass_overlay)), "pass screen")
+	await key(KEY_ENTER)
+	ok(await wait_until(func(): return m.mode == "turn"), "PLAYER 1's turn")
+	await click(hand_pos(0))
+	await click(die_pos(0, 2))
+	ok(await wait_until(func(): return is_instance_valid(m.win_overlay)), "the game ends")
+	var heads: Array = m.win_overlay.find_children("*", "Label", true, false).map(func(l): return l.text)
+	ok(heads.has("PLAYER 1 WINS"), "the win screen names PLAYER 1 (%s)" % str(heads))
+
+
 func _ring_hits(o: int, d: int, tone: Color, n: int = 12) -> int:
 	var best := 0
 	for i in n:
